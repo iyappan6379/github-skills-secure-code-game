@@ -25,7 +25,7 @@ def source():
 ### Unrelated to the exercise -- Ends here -- Please ignore
 
 # FIX: helper used by the two methods that used to run arbitrary user SQL.
-# Only a single SELECT statement is ever allowed through them.
+# Only read-only SELECT statements are ever allowed through them.
 _FORBIDDEN_KEYWORDS = ('INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'CREATE', 'REPLACE', 'PRAGMA', 'ATTACH', 'DETACH', 'VACUUM', 'TRUNCATE')
 
 def _is_single_select(statement):
@@ -194,7 +194,7 @@ class DB_CRUD_ops(object):
         finally:
             db_con.close()
 
-    # executes a single read-only SELECT query
+    # executes read-only SELECT queries (one or several, separated by ';')
     # Example: SELECT price FROM stocks WHERE symbol = 'MSFT'
     def exec_multi_query(self, query):
         # building database from scratch as it is more suitable for the purpose of the lab
@@ -208,20 +208,22 @@ class DB_CRUD_ops(object):
 
             res = "[METHOD EXECUTED] exec_multi_query\n"
             # FIX: by design this method used to run any number of
-            # arbitrary user-supplied statements. It now only runs a
-            # single SELECT statement and refuses everything else.
-            statements = [statement.strip() for statement in query.split(';') if statement.strip()]
-            if len(statements) != 1 or not _is_single_select(statements[0]):
-                res += "Only a single SELECT query is allowed\n"
+            # arbitrary user-supplied statements. Every statement it
+            # runs must now be a read-only SELECT; anything else
+            # (UPDATE, DROP, ...) is refused before anything runs.
+            parts = [part for part in query.split(';') if part.strip()]
+            if not parts or not all(_is_single_select(part) for part in parts):
+                res += "Only SELECT queries are allowed\n"
                 return res
-            statement = statements[0]
-            res += "[QUERY]" + statement + "\n"
-            cur.execute(statement)
-            db_con.commit()
+            for statement in filter(None, query.split(';')):
+                res += "[QUERY]" + statement + "\n"
+                statement = statement.strip()
+                cur.execute(statement)
+                db_con.commit()
 
-            query_outcome = cur.fetchall()
-            for result in query_outcome:
-                res += "[RESULT] " + str(result) + " "
+                query_outcome = cur.fetchall()
+                for result in query_outcome:
+                    res += "[RESULT] " + str(result) + " "
             return res
 
         except sqlite3.Error as e:

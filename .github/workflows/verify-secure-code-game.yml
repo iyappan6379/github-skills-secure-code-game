@@ -1,6 +1,8 @@
 # Verification workflow for the Secure Code Game (Seasons 1 and 2).
 # Runs every level's tests.py / hack.py / test.js / hack.js checks
 # against the fixed code, so completion is demonstrated by green runs.
+# Season-2/Level-4 has no hack.py file upstream, so its XSS exploit
+# is checked inline with the Flask test client instead.
 #
 # Two upstream quirks are handled explicitly, with the reason noted:
 # - Season-1/Level-4 hack.py test_1 asserts that an injection attempt
@@ -119,10 +121,19 @@ jobs:
           cd Season-2/Level-3
           npm install --no-audit --no-fund
           npx mocha test.js hack.js --exit
-      - name: Season 2 Level 4 - tests and hack
+      - name: Season 2 Level 4 - tests and XSS check
         run: |
           python Season-2/Level-4/tests.py
-          python Season-2/Level-4/hack.py
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, 'Season-2/Level-4')
+          import code as c
+          client = c.app.test_client()
+          body = client.post('/', data={'planet': '<img src=x onerror=alert(1)>'}).data.decode()
+          assert '<img src=x onerror=alert(1)>' not in body, body
+          assert '&lt;img' in body, body
+          print('XSS payload is escaped in the response')
+          PY
       - name: Season 2 Level 5 - Node exploit checks
         run: |
           node - <<'JS'

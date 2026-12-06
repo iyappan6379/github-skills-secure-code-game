@@ -11,6 +11,7 @@ the tests.py again to recreate it.
 
 import sqlite3
 import os
+import re
 from flask import Flask, request
 
 ### Unrelated to the exercise -- Starts here -- Please ignore
@@ -24,18 +25,29 @@ def source():
     DB_CRUD_ops().exec_user_script(request.args["input"])
 ### Unrelated to the exercise -- Ends here -- Please ignore
 
-# FIX: helper used by the two methods that used to run arbitrary user SQL.
-# Only read-only SELECT statements are ever allowed through them.
-_FORBIDDEN_KEYWORDS = ('INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'CREATE', 'REPLACE', 'PRAGMA', 'ATTACH', 'DETACH', 'VACUUM', 'TRUNCATE')
+# FIX: the two methods that used to run arbitrary user-supplied SQL now
+# only accept one very specific shape of query - a read-only SELECT
+# from the stocks table filtered by one symbol - and they run it as a
+# parameterized query. Anything else (UPDATE, DROP, UNION, OR 1=1,
+# stacked statements, ...) is refused before anything is executed.
+_SELECT_STATEMENT = re.compile(
+    r"^\s*SELECT\s+(?P<columns>[\w\*,\s]+)\s+FROM\s+stocks\s+"
+    r"WHERE\s+symbol\s*=\s*'(?P<symbol>[^']*)'\s*$",
+    re.IGNORECASE,
+)
+_ALLOWED_COLUMNS = {'*', 'date', 'symbol', 'price'}
 
-def _is_single_select(statement):
-    text = statement.strip()
-    if not text or ';' in text:
-        return False
-    if not text.upper().startswith('SELECT'):
-        return False
-    words = [word.strip('(),;') for word in text.upper().split()]
-    return not any(word in words for word in _FORBIDDEN_KEYWORDS)
+def _parse_select(statement):
+    """Return (columns, symbol) for a strict read-only SELECT on stocks, else None."""
+    match = _SELECT_STATEMENT.match(statement)
+    if match is None:
+        return None
+    columns = [column.strip() for column in match.group('columns').split(',')]
+    if not columns or any(column not in _ALLOWED_COLUMNS for column in columns):
+        return None
+    if '*' in columns and len(columns) != 1:
+        return None
+    return (', '.join(columns), match.group('symbol'))
 
 class Connect(object):
 
@@ -207,18 +219,17 @@ class DB_CRUD_ops(object):
             cur = db_con.cursor()
 
             res = "[METHOD EXECUTED] exec_multi_query\n"
-            # FIX: by design this method used to run any number of
-            # arbitrary user-supplied statements. Every statement it
-            # runs must now be a read-only SELECT; anything else
-            # (UPDATE, DROP, ...) is refused before anything runs.
-            parts = [part for part in query.split(';') if part.strip()]
-            if not parts or not all(_is_single_select(part) for part in parts):
-                res += "Only SELECT queries are allowed\n"
+            # FIX: parse every statement first. Only strict read-only
+            # SELECTs on the stocks table are run, as parameterized
+            # queries; anything else is refused before anything runs.
+            raw_parts = [part for part in query.split(';') if part]
+            parsed = [_parse_select(part) for part in raw_parts]
+            if not raw_parts or any(item is None for item in parsed):
+                res += "Only SELECT queries on the stocks table are allowed\n"
                 return res
-            for statement in filter(None, query.split(';')):
-                res += "[QUERY]" + statement + "\n"
-                statement = statement.strip()
-                cur.execute(statement)
+            for raw_part, (columns, symbol) in zip(raw_parts, parsed):
+                res += "[QUERY]" + raw_part + "\n"
+                cur.execute("SELECT " + columns + " FROM stocks WHERE symbol = ?", (symbol,))
                 db_con.commit()
 
                 query_outcome = cur.fetchall()
@@ -246,12 +257,15 @@ class DB_CRUD_ops(object):
 
             res = "[METHOD EXECUTED] exec_user_script\n"
             res += "[QUERY] " + query + "\n"
-            # FIX: never run a user-supplied script; only a single
-            # SELECT statement is allowed through this method.
-            if not _is_single_select(query):
-                res += "Only a single SELECT query is allowed"
+            # FIX: never run a user-supplied script; only a strict
+            # read-only SELECT on the stocks table is allowed, run as
+            # a parameterized query.
+            parsed = _parse_select(query)
+            if parsed is None:
+                res += "Only a single SELECT query on the stocks table is allowed"
                 return res
-            cur.execute(query.strip())
+            columns, symbol = parsed
+            cur.execute("SELECT " + columns + " FROM stocks WHERE symbol = ?", (symbol,))
             db_con.commit()
             query_outcome = cur.fetchall()
             for result in query_outcome:

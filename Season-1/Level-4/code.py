@@ -11,7 +11,6 @@ the tests.py again to recreate it.
 
 import sqlite3
 import os
-import re
 from flask import Flask, request
 
 ### Unrelated to the exercise -- Starts here -- Please ignore
@@ -27,27 +26,57 @@ def source():
 
 # FIX: the two methods that used to run arbitrary user-supplied SQL now
 # only accept one very specific shape of query - a read-only SELECT
-# from the stocks table filtered by one symbol - and they run it as a
-# parameterized query. Anything else (UPDATE, DROP, UNION, OR 1=1,
-# stacked statements, ...) is refused before anything is executed.
-_SELECT_STATEMENT = re.compile(
-    r"^\s*SELECT\s+(?P<columns>[\w\*,\s]+)\s+FROM\s+stocks\s+"
-    r"WHERE\s+symbol\s*=\s*'(?P<symbol>[^']*)'\s*$",
-    re.IGNORECASE,
-)
+# from the stocks table filtered by one symbol. The statement is parsed
+# with plain string operations (no regular expressions), the requested
+# columns must come from a fixed allowlist, and the query that is
+# actually executed is a constant taken from a lookup table, with the
+# symbol bound as a parameter. Anything else (UPDATE, DROP, UNION,
+# OR 1=1, stacked statements, ...) is refused before anything runs.
 _ALLOWED_COLUMNS = {'*', 'date', 'symbol', 'price'}
+_COLUMN_ORDER = ('date', 'symbol', 'price')
+_SELECT_QUERIES = {
+    '*': 'SELECT * FROM stocks WHERE symbol = ?',
+    'date': 'SELECT date FROM stocks WHERE symbol = ?',
+    'symbol': 'SELECT symbol FROM stocks WHERE symbol = ?',
+    'price': 'SELECT price FROM stocks WHERE symbol = ?',
+    'date, symbol': 'SELECT date, symbol FROM stocks WHERE symbol = ?',
+    'date, price': 'SELECT date, price FROM stocks WHERE symbol = ?',
+    'symbol, price': 'SELECT symbol, price FROM stocks WHERE symbol = ?',
+    'date, symbol, price': 'SELECT date, symbol, price FROM stocks WHERE symbol = ?',
+}
 
 def _parse_select(statement):
     """Return (columns, symbol) for a strict read-only SELECT on stocks, else None."""
-    match = _SELECT_STATEMENT.match(statement)
-    if match is None:
+    # Collapse runs of whitespace so the shape is unambiguous.
+    text = ' '.join(statement.split())
+    if not text:
         return None
-    columns = [column.strip() for column in match.group('columns').split(',')]
+    tokens = text.split(' ')
+    # Expected shape: SELECT <cols> FROM stocks WHERE symbol = '<literal>'
+    if len(tokens) != 8:
+        return None
+    if tokens[0].upper() != 'SELECT' or tokens[2].upper() != 'FROM':
+        return None
+    if tokens[3].lower() != 'stocks' or tokens[4].upper() != 'WHERE':
+        return None
+    if tokens[5].lower() != 'symbol' or tokens[6] != '=':
+        return None
+    literal = tokens[7]
+    if len(literal) < 2 or not literal.startswith("'") or not literal.endswith("'"):
+        return None
+    symbol = literal[1:-1]
+    if "'" in symbol:
+        return None
+    columns = [column.strip() for column in tokens[1].split(',')]
     if not columns or any(column not in _ALLOWED_COLUMNS for column in columns):
         return None
-    if '*' in columns and len(columns) != 1:
-        return None
-    return (', '.join(columns), match.group('symbol'))
+    if '*' in columns:
+        if len(columns) != 1:
+            return None
+        return ('*', symbol)
+    # Canonical column order, so the lookup below always matches.
+    ordered = [name for name in _COLUMN_ORDER if name in columns]
+    return (', '.join(ordered), symbol)
 
 class Connect(object):
 
@@ -220,8 +249,9 @@ class DB_CRUD_ops(object):
 
             res = "[METHOD EXECUTED] exec_multi_query\n"
             # FIX: parse every statement first. Only strict read-only
-            # SELECTs on the stocks table are run, as parameterized
-            # queries; anything else is refused before anything runs.
+            # SELECTs on the stocks table are run, using a constant
+            # parameterized query selected from a lookup table; anything
+            # else is refused before anything runs.
             raw_parts = [part for part in query.split(';') if part]
             parsed = [_parse_select(part) for part in raw_parts]
             if not raw_parts or any(item is None for item in parsed):
@@ -229,7 +259,7 @@ class DB_CRUD_ops(object):
                 return res
             for raw_part, (columns, symbol) in zip(raw_parts, parsed):
                 res += "[QUERY]" + raw_part + "\n"
-                cur.execute("SELECT " + columns + " FROM stocks WHERE symbol = ?", (symbol,))
+                cur.execute(_SELECT_QUERIES[columns], (symbol,))
                 db_con.commit()
 
                 query_outcome = cur.fetchall()
@@ -259,13 +289,13 @@ class DB_CRUD_ops(object):
             res += "[QUERY] " + query + "\n"
             # FIX: never run a user-supplied script; only a strict
             # read-only SELECT on the stocks table is allowed, run as
-            # a parameterized query.
+            # a constant parameterized query.
             parsed = _parse_select(query)
             if parsed is None:
                 res += "Only a single SELECT query on the stocks table is allowed"
                 return res
             columns, symbol = parsed
-            cur.execute("SELECT " + columns + " FROM stocks WHERE symbol = ?", (symbol,))
+            cur.execute(_SELECT_QUERIES[columns], (symbol,))
             db_con.commit()
             query_outcome = cur.fetchall()
             for result in query_outcome:

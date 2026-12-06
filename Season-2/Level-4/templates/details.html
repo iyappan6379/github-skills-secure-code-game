@@ -19,12 +19,17 @@
 
 <body>
     <h2>Planet Details</h2>
-    <p>Planet name: <span id="name">{{ planet | safe }}</span></p>
-    <p>Planet info: {{ info | safe }}</p>
+    <!-- FIX: do not mark user-supplied values as safe HTML. Jinja's
+         autoescaping renders them as text, and code.py already escapes
+         the planet name with MarkupSafe. -->
+    <p>Planet name: <span id="name">{{ planet }}</span></p>
+    <p>Planet info: {{ info }}</p>
     <br/>
-    <p>Search in Google for more information about the planet: <span id="planet"/></p>
+    <p>Search in Google for more information about the planet: <span id="planet"></span></p>
     <script>
-        document.getElementById("planet").innerHTML = document.getElementById("name").textContent;
+        // FIX: copy the planet name as text, never as HTML, so a
+        // crafted planet name cannot execute scripts in the browser.
+        document.getElementById("planet").textContent = document.getElementById("name").textContent;
     </script>
 </body>
 

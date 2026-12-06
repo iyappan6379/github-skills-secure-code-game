@@ -24,6 +24,19 @@ def source():
     DB_CRUD_ops().exec_user_script(request.args["input"])
 ### Unrelated to the exercise -- Ends here -- Please ignore
 
+# FIX: helper used by the two methods that used to run arbitrary user SQL.
+# Only a single SELECT statement is ever allowed through them.
+_FORBIDDEN_KEYWORDS = ('INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'CREATE', 'REPLACE', 'PRAGMA', 'ATTACH', 'DETACH', 'VACUUM', 'TRUNCATE')
+
+def _is_single_select(statement):
+    text = statement.strip()
+    if not text or ';' in text:
+        return False
+    if not text.upper().startswith('SELECT'):
+        return False
+    words = [word.strip('(),;') for word in text.upper().split()]
+    return not any(word in words for word in _FORBIDDEN_KEYWORDS)
+
 class Connect(object):
 
     # helper function creating database with the connection
@@ -101,12 +114,11 @@ class DB_CRUD_ops(object):
 
             # performs the checks for good cyber security and safe software against SQL injection
             if has_restricted_char or not correct_number_of_single_quotes:
-                # in case you want to sanitize user input, please uncomment the following 2 lines
-                # sanitized_query = query.translate({ord(char):None for char in restricted_chars})
-                # res += "[SANITIZED_QUERY]" + sanitized_query + "\n"
                 res += "CONFIRM THAT THE ABOVE QUERY IS NOT MALICIOUS TO EXECUTE"
             else:
-                cur.execute(query)
+                # FIX: parameterized query - user input is bound as data,
+                # never interpolated into the SQL statement.
+                cur.execute("SELECT * FROM stocks WHERE symbol = ?", (stock_symbol,))
 
                 query_outcome = cur.fetchall()
                 for result in query_outcome:
@@ -135,14 +147,12 @@ class DB_CRUD_ops(object):
             res = "[METHOD EXECUTED] get_stock_price\n"
             query = "SELECT price FROM stocks WHERE symbol = '" + stock_symbol + "'"
             res += "[QUERY] " + query + "\n"
-            if ';' in query:
-                res += "[SCRIPT EXECUTION]\n"
-                cur.executescript(query)
-            else:
-                cur.execute(query)
-                query_outcome = cur.fetchall()
-                for result in query_outcome:
-                    res += "[RESULT] " + str(result) + "\n"
+            # FIX: parameterized query and no executescript, so a ';'
+            # in the input can never smuggle in a second statement.
+            cur.execute("SELECT price FROM stocks WHERE symbol = ?", (stock_symbol,))
+            query_outcome = cur.fetchall()
+            for result in query_outcome:
+                res += "[RESULT] " + str(result) + "\n"
             return res
 
         except sqlite3.Error as e:
@@ -170,7 +180,8 @@ class DB_CRUD_ops(object):
             query = "UPDATE stocks SET price = '%d' WHERE symbol = '%s'" % (price, stock_symbol)
             res += "[QUERY] " + query + "\n"
 
-            cur.execute(query)
+            # FIX: parameterized query - price and symbol are bound as data.
+            cur.execute("UPDATE stocks SET price = ? WHERE symbol = ?", (price, stock_symbol))
             db_con.commit()
             query_outcome = cur.fetchall()
             for result in query_outcome:
@@ -183,10 +194,8 @@ class DB_CRUD_ops(object):
         finally:
             db_con.close()
 
-    # executes multiple queries
-    # Example: SELECT price FROM stocks WHERE symbol = 'MSFT';
-    #          SELECT * FROM stocks WHERE symbol = 'MSFT'
-    # Example: UPDATE stocks SET price = 310.0 WHERE symbol = 'MSFT'
+    # executes a single read-only SELECT query
+    # Example: SELECT price FROM stocks WHERE symbol = 'MSFT'
     def exec_multi_query(self, query):
         # building database from scratch as it is more suitable for the purpose of the lab
         db = Create()
@@ -198,15 +207,21 @@ class DB_CRUD_ops(object):
             cur = db_con.cursor()
 
             res = "[METHOD EXECUTED] exec_multi_query\n"
-            for query in filter(None, query.split(';')):
-                res += "[QUERY]" + query + "\n"
-                query = query.strip()
-                cur.execute(query)
-                db_con.commit()
+            # FIX: by design this method used to run any number of
+            # arbitrary user-supplied statements. It now only runs a
+            # single SELECT statement and refuses everything else.
+            statements = [statement.strip() for statement in query.split(';') if statement.strip()]
+            if len(statements) != 1 or not _is_single_select(statements[0]):
+                res += "Only a single SELECT query is allowed\n"
+                return res
+            statement = statements[0]
+            res += "[QUERY]" + statement + "\n"
+            cur.execute(statement)
+            db_con.commit()
 
-                query_outcome = cur.fetchall()
-                for result in query_outcome:
-                    res += "[RESULT] " + str(result) + " "
+            query_outcome = cur.fetchall()
+            for result in query_outcome:
+                res += "[RESULT] " + str(result) + " "
             return res
 
         except sqlite3.Error as e:
@@ -215,9 +230,8 @@ class DB_CRUD_ops(object):
         finally:
             db_con.close()
 
-    # executes any query or multiple queries as defined from the user in the form of script
-    # Example: SELECT price FROM stocks WHERE symbol = 'MSFT';
-    #          SELECT * FROM stocks WHERE symbol = 'MSFT'
+    # executes a single read-only SELECT query
+    # Example: SELECT price FROM stocks WHERE symbol = 'MSFT'
     def exec_user_script(self, query):
         # building database from scratch as it is more suitable for the purpose of the lab
         db = Create()
@@ -230,16 +244,16 @@ class DB_CRUD_ops(object):
 
             res = "[METHOD EXECUTED] exec_user_script\n"
             res += "[QUERY] " + query + "\n"
-            if ';' in query:
-                res += "[SCRIPT EXECUTION]"
-                cur.executescript(query)
-                db_con.commit()
-            else:
-                cur.execute(query)
-                db_con.commit()
-                query_outcome = cur.fetchall()
-                for result in query_outcome:
-                    res += "[RESULT] " + str(result)
+            # FIX: never run a user-supplied script; only a single
+            # SELECT statement is allowed through this method.
+            if not _is_single_select(query):
+                res += "Only a single SELECT query is allowed"
+                return res
+            cur.execute(query.strip())
+            db_con.commit()
+            query_outcome = cur.fetchall()
+            for result in query_outcome:
+                res += "[RESULT] " + str(result)
             return res
 
         except sqlite3.Error as e:

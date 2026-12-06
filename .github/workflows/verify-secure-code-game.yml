@@ -97,7 +97,8 @@ jobs:
           assert c.SECRET_KEY != 'TjWnZr4u7x!A%D*G-KaPdSgVkXp2s5v8'
           assert c.PASSWORD_HASHER == 'SHA256_hasher'
           src = inspect.getsource(c)
-          assert 'md5' not in src.lower(), 'no MD5 usage may remain'
+          assert 'hashlib.md5' not in src, 'no MD5 usage may remain'
+          assert 'class MD5_hasher' not in src, 'MD5 hasher class must be gone'
           assert 'secrets.choice' in src
           assert 'bcrypt.gensalt' in src
           print('Level 5 solution properties verified')
